@@ -40,8 +40,7 @@ using namespace cute;
 - Builder arch tag: `cutlass::arch::IntelXe`; op class `cutlass::arch::OpClassTensorOp`.
 - Explicit arch tags: `cutlass::arch::Xe20` (BMG), `cutlass::arch::Xe12` (PVC).
 - Mainloop dispatch (new atoms): `cutlass::gemm::MainloopXeL1Staged<Stages>`.
-  Legacy: `cutlass::gemm::MainloopIntelXeXMX16`. Grouped variants:
-  `MainloopXeL1StagedGroup`, `MainloopIntelXeXMX16Group`.
+  Grouped variant: `MainloopXeL1StagedGroup`.
 - Epilogue dispatch: `cutlass::epilogue::IntelXeGeneric`.
 - `Stages` (prefetch depth): 3 typical plain GEMM, 2 grouped, 1 FA-decode. With the
   builder use `StageCountAuto`.
@@ -126,8 +125,7 @@ q.wait();
   dispatch `MainloopXeL1StagedGroup`. Use `PipelineStages=2`.
 - **Stream-K** (better balance for skinny/odd shapes): use a Stream-K tile
   scheduler in the kernel layer (`cutlass::gemm::StreamKScheduler`).
-- **FP8 / mixed-dtype / dequant:** specialized mainloops
-  (`MainloopIntelXeXMX16MixedPrecision`, `...FP8Scaling`, `...GroupFP8`); supply
+- **FP8 / mixed-dtype / dequant:** specialized mainloops; supply
   scale / zero-point tensors. Copy a matching upstream example rather than
   adapting the plain builder.
 

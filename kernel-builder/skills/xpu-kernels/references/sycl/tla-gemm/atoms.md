@@ -1,6 +1,6 @@
 # Intel Xe CuTe Atom reference
 
-Detailed companion to `sycl-tla-cute-xe`. Reflects the Xe atom headers:
+Detailed companion to [README.md](README.md). Reflects the Xe atom headers:
 `<cute/arch/mma_xe.hpp>`, `<cute/arch/copy_xe_2d.hpp>`,
 `<cute/atom/copy_traits_xe_2d.hpp>`.
 
@@ -75,20 +75,13 @@ element type, layout, and MMA requirements.
 
 ## Data distribution (subgroup = 16 work-items)
 
-Each 2D copy is a subgroup-cooperative operation. For `XE_2D_U16x32x16_LD_N`
+Each 2D copy is a subgroup-cooperative operation. For `XE_LOAD_2D<16,32,16>`
 (32 rows × 16 cols): work-item *i* gets column *i* (32 elements). Doubling width
 to ×32: each work-item gets two columns 16 apart (cols *i* and *i*+16).
 
 **VNNI** packs elements from multiple rows of one column into 32-bit values for
 DPAS consumption — it only changes storage format, not values. Used for B.
 
-**Packed loads** (`XE_2D_Packed_U8x8x32_LD_N`) give each work-item adjacent
+**Packed loads** (the packed `XE_LOAD_2D` variants) give each work-item adjacent
 columns — required when feeding U8/U4 A-operands to integer DPAS.
 
-## Legacy naming (still in code, being migrated)
-
-Legacy per-shape atoms (`XE_2D_U16x32x16_LD_N`, `XE_8x16x16_F32BF16BF16F32_TT`,
-etc.) live in `copy_xe_legacy_U*.hpp` / `mma_xe_legacy.hpp`. New code should use
-`XE_DPAS_TT` and the parameterized `XE_LOAD_2D*` / `XE_STORE_2D` API. Dispatch
-policy for legacy atoms: `cutlass::gemm::MainloopIntelXeXMX16`; for new atoms:
-`cutlass::gemm::MainloopXeL1Staged<Stages>`.

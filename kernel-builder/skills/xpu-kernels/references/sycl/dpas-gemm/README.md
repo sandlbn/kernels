@@ -6,7 +6,7 @@ SPIR-V intrinsics, for the case where no SYCL-TLA collective fits (see
 [../sycl-implementation.md](../sycl-implementation.md), "Choosing a DSL") — chaining
 one DPAS result into another (attention), reducing across a DPAS accumulator, or
 choosing tile sizes for a given device. Prefer a SYCL-TLA collective
-([../tla-gemm/README.md](../tla-gemm/README.md), [../tla-cute-xe/README.md](../tla-cute-xe/README.md))
+([../tla-gemm/README.md](../tla-gemm/README.md), [../tla-gemm/cute-kernels.md](../tla-gemm/cute-kernels.md))
 when one fits — it encodes the legal atom/copy/layout combinations for you.
 
 Requires `icpx` (Intel DPC++ compiler) and an Intel GPU (Xe2/Xe3 or later).
@@ -30,7 +30,7 @@ accumulator (softmax, row-max), or building an operand in registers rather than
 loading it. The 2D block loads hide these layouts; the moment you build an
 operand yourself they are the entire problem.
 
-See [Operand flags](OPERAND_FLAGS.md) for the `Operands` bitmask —
+See [Operand flags](INTRINSICS.md#dpas-operands-bitfield) for the `Operands` bitmask —
 the per-operand type bits the `0x33` / `0x3000` / `0xC00` constants are built
 from, plus the int4, tf32 and bf16-output bits not covered below.
 
@@ -52,10 +52,10 @@ icpx -fsycl \
   your_kernel.cpp
 ```
 
-`-ze-opt-large-register-file` doubles the per-thread GRF allocation, 128 → 256
-GRFs. Needed for 32×64 or larger tiles, and it is also **the first thing to try
-when the backend reports spills** (`compiled SIMD16 allocated 128 regs and
-spilled around N`). Omit it for small tiles on bandwidth-bound workloads, since
+`-ze-opt-large-register-file` selects the device's Large GRF mode (more registers per
+thread, fewer threads per EU; see the table in TILING.md). Needed for 32×64 or larger tiles, and it is also **the first thing to try
+when the backend reports spills** (`compiled SIMD16 allocated N regs and
+spilled around M`). Omit it for small tiles on bandwidth-bound workloads, since
 it halves the number of threads per EU.
 
 Replace `-device cri` with the architecture you are actually targeting — `lnl`
@@ -104,7 +104,7 @@ Paste the extern SPIRV declarations from
 
 The flag is a bitmask, and these three values are just OR-ed combinations of
 per-operand type bits — `0xC00` is `MatrixAPackedFloat16 | MatrixBPackedFloat16`.
-See [OPERAND_FLAGS.md](OPERAND_FLAGS.md) for the full
+See [INTRINSICS.md](INTRINSICS.md#dpas-operands-bitfield) for the full
 bitfield, which is also where to look for int4, tf32 or a bf16 accumulator.
 Derive the value from those bits instead of copying a constant; the element type
 is not part of the C++ signature, so a wrong flag is never diagnosed.
@@ -135,13 +135,6 @@ Because Transpose forces `ElementSize = 4`, its `BlockWidth` and its
 For fp16 that means one unit is two halves — so a K-slice of 16 halves advances
 `x` by **8**, not 16. Getting this wrong produces plausible-looking but entirely
 wrong numbers (measured: max abs error ~2.0).
-
-There is also a hard per-load size limit that no error message explains:
-
-> **`BlockWidth × BlockCount × ElementSize ≤ 64` bytes per load.** Exceed it and
-> the backend fails at link time with `undefined reference to
-> '__internal_intel_sub_group_2d_block_read_16b_8r16x4c_cache_controls'` or
-> similar. Split the load into several calls with a smaller `BlockCount`.
 
 ---
 
@@ -216,8 +209,10 @@ block_coord cb{(int32_t)sg_startx, 0};               // row-major B (Transform)
 block_coord cc{(int32_t)sg_startx, (int32_t)sg_starty};
 
 data_type_a rA[sg_k_count][sg_a_count][8  * k_dim / SG_SIZE];
-data_type_b rB[sg_b_count][sg_k_count][16 * k_dim / SG_SIZE]; // Transform
-// data_type_b rB[sg_k_count][sg_b_count][16 * k_dim / SG_SIZE]; // Transpose
+// rB's outer index order follows how you shape the B load (block count/height), not
+// whether it is Transform or Transpose. Pick one order and index it the same way in
+// the DPAS call: [sg_b_count][sg_k_count] here, [sg_k_count][sg_b_count] in the int8 example.
+data_type_b rB[sg_b_count][sg_k_count][16 * k_dim / SG_SIZE];
 data_type_c rC[sg_a_count][sg_b_count][(8 * 16) / SG_SIZE] = {{{0}}};
 
 #pragma nounroll
@@ -229,15 +224,20 @@ for (int i = 0; i < (int)(mat_k / sg_k); ++i) {
         ca, rA);
     ca.x += sg_k;
 
-    // Load B with VNNI transform (row-major B)
-    __spirv_Subgroup2DBlockLoadTransformINTEL(sizeof(data_type_b),
-        sg_b_count*16, sg_k, 1,
-        pB.get(), mat_n*sizeof(data_type_b), mat_k, mat_n*sizeof(data_type_b),
-        cb, rB);
+    // Load B with VNNI transform (row-major B). Rule 9: width * count * ElementSize
+    // <= 64 bytes, so derive the block count from the dtype instead of hardcoding it.
+    constexpr int b_blk_count = 64 / (16 * sizeof(data_type_b));   // bf16/fp16: 2, int8: 4
+    #pragma unroll
+    for (int bb = 0; bb < (int)sg_b_count; bb += b_blk_count) {
+        block_coord cbb{cb.x + bb * 16, cb.y};
+        __spirv_Subgroup2DBlockLoadTransformINTEL(sizeof(data_type_b),
+            16, sg_k, b_blk_count,
+            pB.get(), mat_n*sizeof(data_type_b), mat_k, mat_n*sizeof(data_type_b),
+            cbb, rB[bb]);
+    }
     cb.y += sg_k;
 
-    asm volatile("" ::: "memory");   // see rule 7 - "fence_sw" with an empty
-                                     // clobber list does not order anything
+    asm volatile("" ::: "memory");   // compiler barrier between loads and DPAS (rule 7)
 
     #pragma unroll
     for (int a = 0; a < (int)sg_a_count; ++a)
@@ -245,12 +245,16 @@ for (int i = 0; i < (int)(mat_k / sg_k); ++i) {
     for (int b = 0; b < (int)sg_b_count; ++b)
     #pragma unroll
     for (int k = 0; k < (int)sg_k_count; ++k)
-        *reinterpret_cast<AccVec*>(&rC[a][b]) =
-            __spirv_SubgroupMatrixMultiplyAccumulateINTEL(k_dim,
-                *reinterpret_cast<short8_dpas*>(&rA[k][a]),
-                *reinterpret_cast<int8_dpas*> (&rB[b][k]),
-                *reinterpret_cast<AccVec*>    (&rC[a][b]),
-                OPERANDS_FLAG);
+    {
+        // memcpy, not reinterpret_cast: pointer punning is UB (strict aliasing) and
+        // compiles to the same registers.
+        short8_dpas va; int8_dpas vb; AccVec vc;
+        __builtin_memcpy(&va, &rA[k][a], sizeof(va));
+        __builtin_memcpy(&vb, &rB[b][k], sizeof(vb));
+        __builtin_memcpy(&vc, &rC[a][b], sizeof(vc));
+        vc = __spirv_SubgroupMatrixMultiplyAccumulateINTEL(k_dim, va, vb, vc, OPERANDS_FLAG);
+        __builtin_memcpy(&rC[a][b], &vc, sizeof(vc));
+    }
 }
 
 // Store C
@@ -273,28 +277,7 @@ Where `AccVec` is `int8_dpas` for int32 output or `float8_dpas` for float32
 output, and `OPERANDS_FLAG` is `0x33` (int8), `0x3000` (bf16), or `0xC00` (fp16)
 — see the table above; fp16 and bf16 are **not** interchangeable here.
 
-Two things in this template are expedient rather than correct, and both have
-bitten real kernels:
-
-- **The `reinterpret_cast` punning is undefined behaviour.** `rA`/`rB`/`rC` are
-  declared as `half`/`float` arrays and read as `int16_t`/`int`/`float` vectors,
-  which violates strict aliasing; the optimiser is entitled to reorder or discard
-  the stores that fill them. Prefer `__builtin_memcpy` into a local vector, which
-  compiles to the same registers with no aliasing assumption:
-  ```cpp
-  short8_dpas va; int8_dpas vb; AccVec vc;
-  __builtin_memcpy(&va, &rA[k][a], sizeof(va));
-  __builtin_memcpy(&vb, &rB[b][k], sizeof(vb));
-  __builtin_memcpy(&vc, &rC[a][b], sizeof(vc));
-  vc = __spirv_SubgroupMatrixMultiplyAccumulateINTEL(k_dim, va, vb, vc, OPERANDS_FLAG);
-  __builtin_memcpy(&rC[a][b], &vc, sizeof(vc));
-  ```
-- **`asm volatile("fence_sw":::)` has an empty clobber list, so it orders
-  nothing.** Without a `"memory"` clobber the optimiser may freely move loads and
-  stores across it — which is the opposite of the intent. Use
-  `asm volatile("" ::: "memory")` if you want a barrier the compiler must honour.
-
-A third trap, if you declare an operand buffer *inside* an unrolled loop: clang
+One more trap: if you declare an operand buffer *inside* an unrolled loop: clang
 hoists it to a **single** entry-block alloca that every unrolled copy shares, so N
 block loads all target the same storage and N-1 results are lost. Declare
 per-iteration arrays (`half rK[N][K]`) instead of one buffer reused inside
@@ -326,11 +309,11 @@ per-iteration arrays (`half rK[N][K]`) instead of one buffer reused inside
 6. **Advance B (Transpose) by `cb.x += sg_k / (4 / sizeof(data_type_b))`** —
    dwords, so `sg_k / 2` for fp16/bf16 and `sg_k / 4` for int8.
 7. **A compiler barrier between loads and DPAS needs a `"memory"` clobber** to do
-   anything: `asm volatile("" ::: "memory")`. The `asm volatile("fence_sw":::)`
-   found in older code has an empty clobber list and does not order memory
-   operations.
+   anything: `asm volatile("" ::: "memory")`. An `asm volatile` with an
+   empty clobber list orders nothing.
 8. **memoryWidth and memoryPitch are in bytes; memoryHeight is in elements.**
-9. **`BlockWidth × BlockCount × ElementSize ≤ 64` bytes per load**, and
+9. **`BlockWidth × BlockCount × ElementSize ≤ 64` bytes per load** (the link error if you
+   exceed it is explained in [INTRINSICS.md](INTRINSICS.md)), and
    `memoryWidth ≥ 64` bytes (pad the allocation if the real matrix is narrower).
 
 ---
@@ -343,12 +326,12 @@ built and run via `assets/build.sh`.
 Naming: `gemm_<A>_<B>_<C>_sg<M>x<N>x<K>_b_<transform|transpose>[_prefetch].cpp`
 — dtypes, subgroup tile (`sg_m`×`sg_n`×`sg_k`), row-major B load
 (`b_transform`) vs col-major B (`b_transpose`), optional `_prefetch` suffix.
+For col-major B (Transpose) swap the B load, `rB` shape and `cb` advance as marked in
+the template above.
 
 | Example | Role |
 |---------|------|
-| `gemm_i8_i8_i32_sg8x16x32_b_transform` | Smallest int8 tile, row-major B |
-| `gemm_i8_i8_i32_sg8x16x32_b_transpose` | Same tile, col-major B |
-| `gemm_i8_i8_i32_sg32x64x32_b_*` | Large int8 tile + prefetch in mainloop |
+| `gemm_i8_i8_i32_sg32x64x64_b_transform` | Large int8 tile (`sg_k = 64`), row-major B, exact integer check |
 | `gemm_bf16_bf16_f32_sg32x64x32_b_transform_prefetch` | Large BF16 tile, pipelined prefetch. Also the **FP16** example: bf16 and fp16 are both 2-byte types, so only the type alias and the operand flag differ — the two spots are marked `FP16:` in the file |
 
 ---

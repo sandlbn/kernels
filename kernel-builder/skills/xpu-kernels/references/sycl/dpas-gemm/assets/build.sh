@@ -5,7 +5,7 @@
 #
 # Usage:
 #   ./build.sh [all|compile|run] [basename...]
-#   ./build.sh compile gemm_i8_i8_i32_sg8x16x32_b_transform
+#   ./build.sh compile gemm_i8_i8_i32_sg32x64x64_b_transform
 #
 # Uses JIT -fsycl-targets=spir64 and the SPIRV extensions from
 # ../README.md.
@@ -23,10 +23,7 @@ CXXFLAGS=(
 )
 
 EXAMPLES=(
-  gemm_i8_i8_i32_sg8x16x32_b_transform
-  gemm_i8_i8_i32_sg8x16x32_b_transpose
-  gemm_i8_i8_i32_sg32x64x32_b_transform
-  gemm_i8_i8_i32_sg32x64x32_b_transpose
+  gemm_i8_i8_i32_sg32x64x64_b_transform
   gemm_bf16_bf16_f32_sg32x64x32_b_transform_prefetch
 )
 

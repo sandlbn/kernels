@@ -28,7 +28,8 @@ For a tile of `sg_m × sg_n` output and `sg_k` K-depth:
 ```
 sg_a_count = sg_m / 8
 sg_b_count = sg_n / 16
-sg_k_count = sg_k / (32 / sizeof(data_type_a))   # int8→2, bf16→1
+sg_k_count = sg_k / (32 / sizeof(data_type_a))   # divisor = DPAS K depth (int8: 32, bf16: 16)
+                                                 # e.g. sg_k=32 → int8: 1, bf16: 2
 
 # per-lane bytes
 A_lane = sg_a_count * sg_k_count * 8  * k_dim / 16 * sizeof(A)
@@ -40,8 +41,8 @@ Total_bytes = (A_lane + B_lane + C_lane) * SG_SIZE
 Total_GRFs  = Total_bytes / 64          # 64-byte GRFs on Xe2/Xe3
 ```
 
-Compare `Total_GRFs` against **128** (default) or **256** with
-`-ze-opt-large-register-file`. Leave headroom — the compiler also needs registers
+Compare `Total_GRFs` against the per-thread budget for your device and GRF mode
+(table above; `-ze-opt-large-register-file` selects Large). Leave headroom — the compiler also needs registers
 for addresses, loop state and the epilogue, so budget for ~80% of the limit.
 
 Per-tile costs worth memorising:
@@ -53,8 +54,8 @@ Per-tile costs worth memorising:
 | C, fp32, 8×16 (`float8_dpas`) | 32 B | 512 B | **8** |
 
 Accumulators dominate. Each 8×16 fp32 output tile is 8 GRFs, so holding an 8×256
-accumulator — what a full-row attention softmax needs — costs 128 GRFs, half of
-Large GRF mode before any operand is loaded.
+accumulator — what a full-row attention softmax needs — costs 128 GRFs — a large share of
+the budget before any operand is loaded.
 
 ### Example: int8, 32×64 tile, sg_k=64
 ```
@@ -64,7 +65,7 @@ B_lane = 4 * 2 * 16 * 32/16 * 1 = 256  bytes
 C_lane = 4 * 4 * 8  * 16/16 * 4 = 512  bytes
 per lane   =   896 bytes
 per thread = 14336 bytes = 224 GRFs
-→ requires Large GRF (256); spills badly in the 128-GRF default
+→ 224 GRFs: needs Large GRF mode; spills badly in the default mode
 ```
 
 ### Example: bf16, 32×64 tile, sg_k=32
@@ -75,13 +76,13 @@ B_lane = 4 * 2 * 16 * 16/16 * 2 = 256  bytes
 C_lane = 4 * 4 * 8  * 16/16 * 4 = 512  bytes
 per lane   =   896 bytes
 per thread = 14336 bytes = 224 GRFs
-→ same conclusion: Large GRF required, with no room to grow the tile
+→ same conclusion: Large GRF mode required, with little room to grow the tile
 ```
 
 Earlier versions of this file read the 896-byte per-lane figure as the total and
-concluded these tiles "fit in 16 KB easily" and "can go larger". They sit at ~88%
-of Large GRF. If the backend reports `compiled SIMD16 allocated 128 regs and
-spilled around N`, redo this calculation before changing anything else.
+concluded these tiles "fit in 16 KB easily" and "can go larger". They use most of
+the Large GRF budget. If the backend reports `compiled SIMD16 allocated N regs and
+spilled around M`, redo this calculation before changing anything else.
 
 ## Tile size recommendations
 
@@ -108,6 +109,12 @@ Non-blocking prefetch is **essential** to saturate the systolic pipeline.
 
 ```cpp
 static constexpr int prefetch_distance = 2; // iterations ahead to prefetch
+// Derive the prefetch block shape from the hardware limit instead of hardcoding it:
+// BlockWidth * BlockCount * ElementSize <= 64 bytes, so the width in elements
+// depends on the dtype (e.g. 32 for int8 but 16 for bf16 at BlockCount 2).
+static constexpr int pf_count = 2;
+static constexpr int pf_w_a = 64 / (pf_count * sizeof(data_type_a));
+static constexpr int pf_w_b = 64 / (pf_count * sizeof(data_type_b));
 
 // Warmup: issue prefetch_distance batches before the main K-loop
 block_coord pca{0, (int32_t)sg_starty};
@@ -115,12 +122,12 @@ block_coord pcb{(int32_t)sg_startx, 0};  // row-major B
 
 for (int i = 0; i < prefetch_distance; ++i) {
     __spirv_Subgroup2DBlockPrefetchINTEL(sizeof(data_type_a),
-        /*BlockWidth*/ 32, /*BlockHeight*/ 32, /*BlockCount*/ 2,
+        /*BlockWidth*/ pf_w_a, /*BlockHeight*/ 32, /*BlockCount*/ pf_count,
         pA.get(), mat_k*sizeof(data_type_a), mat_m, mat_k*sizeof(data_type_a), pca);
     pca.x += sg_k;
 
     __spirv_Subgroup2DBlockPrefetchINTEL(sizeof(data_type_b),
-        /*BlockWidth*/ 32, /*BlockHeight*/ 32, /*BlockCount*/ 2,
+        /*BlockWidth*/ pf_w_b, /*BlockHeight*/ 32, /*BlockCount*/ pf_count,
         pB.get(), mat_n*sizeof(data_type_b), mat_k, mat_n*sizeof(data_type_b), pcb);
     pcb.y += sg_k;
 }

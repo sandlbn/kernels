@@ -59,7 +59,7 @@ using EpilogueOp = cutlass::epilogue::fusion::LinCombDeEltAct<
 ## Row softmax (e.g. attention-style outputs)
 ```cpp
 using EpilogueOp = cutlass::epilogue::fusion::LinCombSoftmaxRow<
-    ElementOutput, ElementCompute, XE_2D_U32x8x16_ST_N,
+    ElementOutput, ElementCompute, XE_STORE_2D<32, 8, 16>,
     ElementAccumulator, ElementAccumulator,
     cutlass::FloatRoundStyle::round_to_nearest>;
 ```
@@ -68,7 +68,7 @@ A top-k + softmax variant also exists.
 ## Split-K (K-dimension splitting with partial accumulation)
 ```cpp
 using EpilogueOp = cutlass::epilogue::fusion::LinCombSplitK<
-    ElementOutput, ElementCompute, XE_2D_U32x8x16_ST_N,
+    ElementOutput, ElementCompute, XE_STORE_2D<32, 8, 16>,
     ElementAccumulator, ElementAccumulator,
     cutlass::FloatRoundStyle::round_to_nearest>;
 ```

@@ -1,7 +1,7 @@
 // Minimal standalone SYCL*TLA consumer: C = alpha*(A*B) + beta*C on Intel GPU.
 // Uses the user's own sycl::queue and USM device memory. No repo example helpers.
 //
-// Build (JIT, simplest — validated on Intel Arc, oneAPI 2025.2):
+// Build (JIT, simplest — validated on Intel Arc):
 //   icpx -fsycl -std=c++17 -fsycl-targets=spir64 \
 //     -DCUTLASS_ENABLE_SYCL -DSYCL_INTEL_TARGET \
 //     -I<sycl-tla>/include -I<sycl-tla>/tools/util/include \

@@ -3,10 +3,15 @@
 Use SYCL*TLA (CUTLASS-SYCL) as a header-only C++ library to add high-performance
 GEMM and fused-epilogue kernels to a SYCL application for Intel Xe GPUs — composing
 a GEMM type from data types + tile shape + mainloop + epilogue, then launching it
-from your own `sycl::queue` on USM device pointers. For hand-written CuTe device
-kernels and atom-level tuning instead, see [../tla-cute-xe/README.md](../tla-cute-xe/README.md).
+from your own `sycl::queue` on USM device pointers.
 
-Requires the sycl-tla headers, the Intel oneAPI DPC++ compiler (`icpx`, 2025.1+),
+**This is the single entry point for SYCL-TLA.** Start here (collective GEMM). Only drop
+to hand-written CuTe kernels — custom fusions, unusual tiling, atom-level tuning — when
+the collective API does not fit: [cute-kernels.md](cute-kernels.md),
+[atoms.md](atoms.md), [performance.md](performance.md). Build flags, defines,
+CMake and runtime env vars for both live in [integration.md](integration.md) only.
+
+Requires the sycl-tla headers, the Intel oneAPI DPC++ compiler (`icpx`; use a recent release),
 and an Intel Xe GPU (Arc/BMG or PVC) at runtime. Linux only.
 
 SYCL*TLA is a header-only CUTLASS fork that provides GEMM and fused-epilogue
@@ -20,32 +25,10 @@ starting point (validated end-to-end on Intel Arc). Copy them into your project.
 
 ## 1. Integrate into your build (do this first)
 
-You only need headers. Required pieces (validated, oneAPI 2025.2):
-
-- **Compiler:** `icpx` (Intel oneAPI DPC++), C++17.
-- **Include dirs:** `<sycl-tla>/include` (core) and `<sycl-tla>/tools/util/include`
-  (optional helpers: `make_cute_packed_stride`, reference kernels, `DeviceAllocation`).
-- **Defines:** `-DCUTLASS_ENABLE_SYCL -DSYCL_INTEL_TARGET`.
-- **SYCL flags:** `-fsycl -fsycl-targets=<target>` where `<target>` is
-  `spir64` (JIT, simplest), `intel_gpu_bmg_g21` (BMG AOT), or `intel_gpu_pvc` (PVC AOT).
-- **Link flag (REQUIRED):** `-Xspirv-translator -spirv-ext=+SPV_INTEL_split_barrier`.
-  Without it you get `RequiresExtension: ... SPV_INTEL_split_barrier` at link time —
-  the Xe mainloop uses split barriers. Needed even on 2025.2.
-
-Quick one-liner build:
-
-```bash
-source /opt/intel/oneapi/setvars.sh
-icpx -fsycl -std=c++17 -fsycl-targets=spir64 \
-  -DCUTLASS_ENABLE_SYCL -DSYCL_INTEL_TARGET \
-  -I$SYCL_TLA/include -I$SYCL_TLA/tools/util/include \
-  -Xspirv-translator -spirv-ext=+SPV_INTEL_split_barrier \
-  my_gemm.cpp -o my_gemm
-ONEAPI_DEVICE_SELECTOR=level_zero:gpu ./my_gemm
-```
-
-CMake (FetchContent or a checkout path) and full flag rationale, AOT device
-flags, and performance env vars are in **integration.md**.
+Headers only. Build flags (including the REQUIRED `SPV_INTEL_split_barrier` link
+flag), defines, include dirs, AOT targets, CMake and runtime env vars are all in
+**[integration.md](integration.md)** — the one place they are documented.
+`assets/minimal_gemm.cpp` + `assets/CMakeLists.txt` are a runnable starting point.
 
 ## 2. Compose the GEMM type (CollectiveBuilder — recommended)
 
@@ -173,7 +156,7 @@ Full list of fusion ops + their runtime argument fields: **epilogues.md**.
   pointers should be 64-byte aligned and row pitch ≥16-byte aligned for the 2D
   block hardware — `malloc_device` satisfies alignment for contiguous matrices.
 - **Use `make_cute_packed_stride`** to build strides; don't hand-roll them.
-- **Set performance env vars** (`-ze-opt-large-register-file`, 256-GRF) for real
+- **Set performance env vars** (large-GRF mode) for real
   benchmarking — see integration.md.
 
 ## References (load on demand)

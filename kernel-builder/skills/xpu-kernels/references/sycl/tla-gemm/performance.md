@@ -1,12 +1,13 @@
 # Intel Xe CuTe Performance Tuning reference
 
-Companion to `sycl-tla-cute-xe`. Reflects the Xe CuTe performance model in the
+Companion to [README.md](README.md). Reflects the Xe CuTe performance model in the
 SYCL*TLA headers.
 
 ## What limits an Xe GEMM
 - **Bandwidth vs compute.** Bandwidth-bound → increase K (amortize 2D-load issue
   overhead). Compute-bound → increase M/N (more XMX work per iteration).
-- **GRF pressure.** 256 registers/thread. Larger tiles / more pipeline stages
+- **GRF pressure.** The register budget per thread depends on GRF mode and device generation (see
+  the device's spec / `xpu_device_info.py`). Larger tiles / more pipeline stages
   consume more GRF; exceeding the budget spills to SLM and erases the benefit.
 - **Subgroup utilization.** 16-wide subgroups, up to 32 per work-group. Tile and
   subgroup layout decide how busy each subgroup stays.
@@ -43,7 +44,6 @@ fragments live in GRF — going 2→3 can help latency hiding but may spill.
 
 ### 4. Prefetch strategy
 ```cpp
-using Prefetch = XE_LOAD_2D<16,8,16>::PREFETCH;   // → XE_PREFETCH_2D<16,8,16>
 auto prefetch_a = make_block_2d_prefetch(copy_a);
 prefetch(prefetch_a, pAgA(_,_,_,prefetch_k));     // no destination — L1/L2 hint, no regs
 ```
@@ -80,16 +80,13 @@ otherwise it is a necessary shuffle (cheaper than SLM round-trip). Impl:
 | Constraint | Value |
 |------------|-------|
 | Subgroup size | 16 (always) |
-| GRF/thread | 256 registers |
+| GRF/thread | device- and mode-dependent (see `xpu_device_info.py`) |
 | DPAS M | 1–8 |
 | DPAS N | 16 (fixed) |
 | DPAS K | `256 / max(bits(A),bits(B))` |
 
-Enable runtime alignment checks (debug builds) by adding the define to your own
-compile command:
-```bash
-icpx ... -DCUTE_ENABLE_XE_BLOCK_2D_ASSERT=1 ...
-```
+Runtime alignment checks (`-DCUTE_ENABLE_XE_BLOCK_2D_ASSERT=1`): see
+[integration.md](integration.md#debugging-2d-block-alignment).
 
 ## Tuning workflow
 1. Start from the known-good config above (`Shape<_256,_256,_32>`, `Stages=2`).
@@ -101,10 +98,4 @@ icpx ... -DCUTE_ENABLE_XE_BLOCK_2D_ASSERT=1 ...
 6. Re-confirm `sub_group_size<16>`.
 
 ## Runtime env for representative numbers
-```bash
-export ONEAPI_DEVICE_SELECTOR=level_zero:gpu
-export IGC_ExtraOCLOptions="-cl-intel-256-GRF-per-thread"
-export SYCL_PROGRAM_COMPILE_OPTIONS="-ze-opt-large-register-file -gline-tables-only"
-export IGC_VectorAliasBBThreshold=100000000000
-export IGC_VISAOptions="-perfmodel"
-```
+See [integration.md](integration.md#runtime-environment).

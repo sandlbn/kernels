@@ -18,7 +18,7 @@ tile_configurations:
       using TileShape = Shape<_256, _256, _32>;
       // SubgroupLayout: 8 rows x 4 cols = 32 subgroups per work-group
       using TiledMMA = TiledMMA<
-          MMA_Atom<XE_8x16x16_F32BF16BF16F32_TT>,
+          MMA_Atom<XE_DPAS_TT<8, float, cute::bfloat16_t>>,
           Layout<TileShape>,
           Layout<Shape<_8, _4, _1>, Stride<_4, _1, _0>>>;
       constexpr int PipelineStages = 2;
@@ -40,11 +40,11 @@ tile_configurations:
       using TileShape = Shape<_128, _128, _64>;
       // SubgroupLayout: 8 rows x 4 cols = 32 subgroups
       using TiledMMA = TiledMMA<
-          MMA_Atom<XE_8x16x16_F32BF16BF16F32_TT>,
+          MMA_Atom<XE_DPAS_TT<8, float, cute::bfloat16_t>>,
           Layout<TileShape>,
           Layout<Shape<_8, _4, _1>, Stride<_4, _1, _0>>>;
       constexpr int PipelineStages = 2;
-      using DispatchPolicy = MainloopIntelXeXMX16<PipelineStages>;
+      using DispatchPolicy = MainloopXeL1Staged<PipelineStages>;
       ```
 
       Expect lower efficiency than a standard GEMM because of smaller tiles and
@@ -53,7 +53,6 @@ tile_configurations:
 
       OPTIMIZATION OPPORTUNITIES:
       - Try larger tiles if register pressure allows (e.g., 256x128x32)
-      - Consider MainloopXeL1Staged instead of MainloopIntelXeXMX16
       - For skinny M (decode), consider M=64 or M=32 tiles
       - Stream-K scheduling may help with load balancing
     applies_to: [dual_gemm, swiglu, geglu, ffn, fused_gemm]
@@ -64,23 +63,13 @@ tile_configurations:
       Sub-byte quantized inputs require different tile shapes due to
       narrower data types and upcast overhead.
 
-      INT8 (W8A16): standard large tiles work
-      ```cpp
-      // BF16 x INT8 -> BF16
-      using TileShape = Shape<_256, _256, _32>;
-      using DispatchPolicy = MainloopIntelXeXMX16MixedPrecision<3>;
-      // 3 pipeline stages (extra stage for upcast)
-      ```
+      INT8 (W8A16): standard large tiles work (BF16 x INT8 -> BF16, e.g.
+      `Shape<_256, _256, _32>`, 3 pipeline stages — an extra stage for the upcast).
 
-      INT4 (W4A16): much smaller tiles needed
-      ```cpp
-      // FP16 x UINT4 -> FP16
-      using TileShape = Shape<_16, _64, _64>;
-      // SubgroupLayout: 1x2 = 2 subgroups only
-      using MMA = XE_8x16x16_F32F16F16F32_TT;
-      using CopyA = XE_2D_U4x32x16_LD_T;  // 4-bit transposed load
-      using CopyB = XE_2D_U16x16x32_LD_N;
-      ```
+      INT4 (W4A16): much smaller tiles needed (FP16 x UINT4 -> FP16, e.g.
+      `Shape<_16, _64, _64>` with a 1x2 = 2 subgroup layout, 4-bit transposed load for A).
+      Copy a matching upstream sycl-tla mixed-dtype example for the exact mainloop and
+      copy atoms rather than assembling them by hand.
 
       The INT4 tile is much smaller than the standard BF16 tile.
       Dequantization modes: ConvertOnly, ConvertAndScale, ConvertAndScaleWithZeroPoint.
@@ -167,23 +156,6 @@ dispatch_policies:
 
       Used by: benchmarks, example 00 (basic GEMM), example 03 (Stream-K).
 
-  - id: cutlass_mainloop_intel_xe_xmx16
-    name: "MainloopIntelXeXMX16 — general-purpose Xe mainloop"
-    description: |
-      Base Xe mainloop for XMX (DPAS) with SIMD16 subgroups.
-      Check the installed sycl-tla revision for the devices it supports.
-
-      ```cpp
-      using DispatchPolicy = MainloopIntelXeXMX16<2>;
-      ```
-
-      Variants:
-      - MainloopIntelXeXMX16Group<Stages>      — grouped/ptr-array GEMM
-      - MainloopIntelXeXMX16MixedPrecision<3>  — mixed A/B types (INT8, INT4)
-      - MainloopIntelXeXMX16GroupFP8<Stages>   — grouped FP8 GEMM
-      - MainloopIntelXeXMX16FP8Scaling<Stages> — FP8 with per-tensor scales
-      - MainloopIntelW8A8<Stages>              — INT8 weight+activation GEMM
-
   - id: cutlass_mainloop_xe_l1_staged_group
     name: "MainloopXeL1StagedGroup — grouped GEMM with L1 staging"
     description: |
@@ -232,7 +204,7 @@ tile_schedulers:
       ```
 
       Required for: MoE expert execution, batched distinct-size GEMMs.
-      Combine with MainloopXeL1StagedGroup or MainloopIntelXeXMX16Group.
+      Combine with MainloopXeL1StagedGroup.
 
 epilogue_fusion_catalog:
   - id: cutlass_epilogue_overview

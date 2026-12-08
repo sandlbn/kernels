@@ -5,31 +5,18 @@ as a header library, at the level of atoms, tensors, and the K-loop — selectin
 atoms (`XE_DPAS_TT`), 2D block copy/store/prefetch atoms, building a `TiledMMA` via
 `TiledMMAHelper`, writing the prefetch+load+reorder+gemm mainloop, and tuning tile
 size, pipeline depth, GRF pressure, and 2D-block alignment. For ready-made GEMM via
-the CUTLASS collective API instead, see [../tla-gemm/README.md](../tla-gemm/README.md).
+the CUTLASS collective API instead, see [README.md](README.md).
 
-Requires the sycl-tla headers, the Intel oneAPI DPC++ compiler (`icpx`, 2025.1+),
-and an Intel Xe GPU (Arc/BMG or PVC). Linux only.
+Build flags, defines and runtime env vars: [integration.md](integration.md).
 
 Use SYCL*TLA's CuTe layer (`<cute/...>`) to write a custom GEMM-style device
 kernel directly from atoms and primitives, launched from your own `sycl::queue`.
-Prefer the ready-made collective GEMM ([../tla-gemm/README.md](../tla-gemm/README.md)) unless you need
+Prefer the ready-made collective GEMM ([README.md](README.md)) unless you need
 atom-level control (custom fusions, unusual tiling, research kernels).
 
-## Build setup (same headers, same flags as any sycl-tla consumer)
+## Build setup
 
-```bash
-source /opt/intel/oneapi/setvars.sh
-icpx -fsycl -std=c++17 -fsycl-targets=spir64 \
-  -DCUTLASS_ENABLE_SYCL -DSYCL_INTEL_TARGET \
-  -I$SYCL_TLA/include -I$SYCL_TLA/tools/util/include \
-  -Xspirv-translator -spirv-ext=+SPV_INTEL_split_barrier \
-  my_kernel.cpp -o my_kernel
-```
-
-`-Xspirv-translator -spirv-ext=+SPV_INTEL_split_barrier` is **required** — the Xe
-mainloop uses split barriers. AOT: replace `spir64` with `intel_gpu_bmg_g21`
-(BMG) or `intel_gpu_pvc` (PVC). Full build/CMake details are in the
-[../tla-gemm/integration.md](../tla-gemm/integration.md).
+Same headers and flags as any sycl-tla consumer — see [integration.md](integration.md) (includes the required `SPV_INTEL_split_barrier` link flag).
 
 ## Mental model (CUDA → Intel)
 
@@ -38,7 +25,7 @@ mainloop uses split barriers. AOT: replace `spir64` with `intel_gpu_bmg_g21`
 | warp (32) | sub_group (**16** lanes) | fixed 16-wide; never change |
 | threadblock | work-group | one output tile |
 | shared mem | SLM (`sycl::local_accessor`) | usually skipped on Xe |
-| registers | GRF (**256** regs/thread) | spills to SLM if exceeded |
+| registers | GRF (regs/thread depends on GRF mode and device) | spills to SLM if exceeded |
 | Tensor Core | XMX | runs DPAS |
 | `mma.sync` | `XE_DPAS_TT` atom | one DPAS instruction |
 | `cp.async`/TMA | 2D block load (`XE_LOAD_2D*`) | global → GRF |
@@ -80,7 +67,7 @@ using MMA = typename cute::TiledMMAHelper<
     cute::Layout<WGTile>, SGLayout>::TiledMMA;
 ```
 
-## Kernel skeleton (the proven structure)
+## Kernel skeleton (pseudo-code)
 
 ```cpp
 // 1. Auto-build copy + prefetch atoms from the global tensors
@@ -131,7 +118,9 @@ for (int k = 0; k < k_tile_count; ++k, ++k_prefetch) {
 copy(copy_c, tCrC, tCgC);       // GRF → global via XE_STORE_2D
 ```
 
-`barrier_scope = 2` covers the work-group. Selection logic:
+The block above is **pseudo-code** (it omits the tensor/slice setup, `local_id` and the `gemm_device` wrapper, and
+`barrier_scope` is the work-group scope constant). For a compilable version see [assets/minimal_gemm.cpp](assets/minimal_gemm.cpp)
+or the upstream sycl-tla `examples/`. Selection logic:
 `<cute/atom/copy_traits_xe_2d.hpp>`. Split barrier:
 `<cute/util/xe_split_barrier.hpp>`. Reorder: `<cute/arch/reorder_xe.hpp>`.
 
@@ -149,7 +138,7 @@ sycl::range<2> global = {local[0] * ceil_div(shape<0>(B), get<1>(mma.tile_mnk())
 
 syclex::properties kernel_props {
     syclex::sub_group_size<16>,    // REQUIRED — Xe DPAS is always 16-wide
-    intelex::grf_size<256>         // large-GRF mode (16 KB per thread)
+    intelex::grf_size<256>         // large-GRF mode; supported values depend on the device
 };
 
 q.parallel_for<class MyKernel>(sycl::nd_range<2>(global, local), kernel_props,

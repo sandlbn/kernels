@@ -6,6 +6,7 @@
 // AOT (large GRF): icpx -fsycl -fsycl-targets=spir64_gen -Xsycl-target-backend "-device ptl-h -options -ze-opt-large-register-file" -Xspirv-translator "--spirv-ext=+SPV_INTEL_2d_block_io,+SPV_INTEL_subgroup_matrix_multiply_accumulate" gemm_bf16_bf16_f32_sg32x64x32_b_transform_prefetch.cpp
 
 #include <sycl/sycl.hpp>
+#include <algorithm>
 #include <iostream>
 #include <random>
 #include <vector>
@@ -220,7 +221,7 @@ int main()
             block_coord load_coord_b = (block_coord) {static_cast<int32_t>(sg_startx), 0};
             block_coord store_coord_c = (block_coord) {static_cast<int32_t>(sg_startx), static_cast<int32_t>(sg_starty)};
 
-            asm volatile("fence_sw":::);
+            asm volatile("" ::: "memory");
 
             data_type_a reg_A[sg_k_count][sg_a_count][ 8 * 16 / SG_SIZE];
             data_type_b reg_B[sg_b_count][sg_k_count][16 * 16 / SG_SIZE];
@@ -274,7 +275,7 @@ int main()
 
                 }
 
-                asm volatile("fence_sw":::);
+                asm volatile("" ::: "memory");
 
                 __spirv_Subgroup2DBlockLoadINTEL(sizeof(data_type_a),
                                                  16,
@@ -313,7 +314,7 @@ int main()
                 load_coord_b.y += sg_k;
 
 
-                asm volatile("fence_sw":::);
+                asm volatile("" ::: "memory");
 
 #pragma unroll
                 for (int a = 0; a < sg_a_count; ++a) {
@@ -322,17 +323,17 @@ int main()
 #pragma unroll
                         for (int k = 0; k < sg_k_count; ++k) {
 
-                            *reinterpret_cast<float8_dpas*>(&reg_C[a][b]) = __spirv_SubgroupMatrixMultiplyAccumulateINTEL (
-                                16,
-                                *reinterpret_cast<short8_dpas*>(&reg_A[k][a]),
-                                *reinterpret_cast<int8_dpas*>(&reg_B[b][k]),
-                                *reinterpret_cast<float8_dpas*>(&reg_C[a][b]),
-                                0x3000  // FP16: 0xC00. Must match the type alias above.
-                            );
+                            // memcpy, not reinterpret_cast: pointer punning is UB (strict aliasing)
+                            short8_dpas va; int8_dpas vb; float8_dpas vc;
+                            __builtin_memcpy(&va, &reg_A[k][a], sizeof(va));
+                            __builtin_memcpy(&vb, &reg_B[b][k], sizeof(vb));
+                            __builtin_memcpy(&vc, &reg_C[a][b], sizeof(vc));
+                            vc = __spirv_SubgroupMatrixMultiplyAccumulateINTEL(16, va, vb, vc, 0x3000);  // FP16: 0xC00. Must match the type alias above.
+                            __builtin_memcpy(&reg_C[a][b], &vc, sizeof(vc));
                         }
                     }
                 }
-                asm volatile("fence_sw":::);
+                asm volatile("" ::: "memory");
             }
 #pragma unroll
             for (int a = 0; a < sg_a_count; ++a) {
@@ -357,7 +358,9 @@ int main()
         });
     });
     ev.wait();
-    float tolerance = 0.0001;
+    // bf16 inputs, fp32 accumulate: only summation order differs from the host fp32 reference,
+    // so use a relative tolerance (an absolute 1e-4 is too tight for large K).
+    float rel_tol = 1e-3f;
     int errors = 0;
     float max_diff = 0;
     for (int i = 0; i < mat_m; ++i)
@@ -374,7 +377,7 @@ int main()
             if(diff > max_diff) {
                 max_diff = diff;
             }
-            if (diff > tolerance) {
+            if (diff > rel_tol * std::max(1.0f, std::abs(gold))) {
                 errors++;
                 if (errors < 10) {
                     std::cout << "[" << i << ", " << j << "]: computed: "
@@ -385,7 +388,7 @@ int main()
             }
         }
     }
-    std::cout << "Tolerance: " << tolerance << std::endl;
+    std::cout << "Relative tolerance: " << rel_tol << std::endl;
     std::cout << "Max difference: " << max_diff << std::endl;
     if (errors == 0) {
         std::cout << "PASS" << std::endl;

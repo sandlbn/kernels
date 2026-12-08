@@ -1,11 +1,11 @@
 # SYCL*TLA integration reference (header-only consumer)
 
 How to build your own application against the SYCL*TLA headers. All flags below
-were validated end-to-end (compile + run) on Intel Arc with oneAPI 2025.2.
+were validated end-to-end (compile + run) on Intel Arc.
 
 ## What you need
 
-- **Intel oneAPI DPC++** (`icpx` / `icx`), version **2025.1+**. Source it:
+- **Intel oneAPI DPC++** (`icpx` / `icx`), a recent release. Source it:
   `source /opt/intel/oneapi/setvars.sh`.
 - The **sycl-tla checkout** (headers only — nothing is compiled from the repo).
 - An **Intel Xe GPU** at runtime (Arc/BMG or Data Center Max/PVC).
@@ -44,7 +44,7 @@ the repo's *reference* GEMM for verification.
 
 > **The split-barrier extension is not optional.** Omitting it produces a link
 > error `RequiresExtension: Feature requires the following SPIR-V extension:
-> SPV_INTEL_split_barrier`. This is required even on oneAPI 2025.2 because the Xe
+> SPV_INTEL_split_barrier`. This is required with any oneAPI release because the Xe
 > mainloop uses split barriers.
 
 ## Validated `icpx` one-liner
@@ -120,12 +120,11 @@ and avoids network access at configure time.)
 
 ## Runtime environment
 
-Select the GPU and (for representative performance) enable large-GRF mode:
+Select the GPU and (for representative performance) enable large-GRF mode (`-ze-opt-large-register-file`):
 
 ```bash
 export ONEAPI_DEVICE_SELECTOR=level_zero:gpu
 # Performance (optional, for benchmarking):
-export IGC_ExtraOCLOptions="-cl-intel-256-GRF-per-thread"
 export SYCL_PROGRAM_COMPILE_OPTIONS="-ze-opt-large-register-file -gline-tables-only"
 export IGC_VectorAliasBBThreshold=100000000000
 ```

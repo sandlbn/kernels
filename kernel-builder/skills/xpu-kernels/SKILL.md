@@ -103,7 +103,7 @@ Use this skill when:
 | Large BF16/FP16 GEMM, grouped/MoE GEMM, W4A16/W8A16 GEMM | **SYCL-TLA** | Library DPAS mainloops, 2D block copies, Stream-K / group schedulers |
 | Flash attention (prefill/decode/paged) | **Triton** or **SYCL-TLA** | Triton for broad shape sets; SYCL-TLA FA2 collectives for fixed head dims |
 | Explicit sub-group / SLM control, existing SYCL code base | **SYCL** | Direct `nd_range`, sub-group collectives, `local_accessor` |
-| Hand-tuned SYCL-TLA kernel: custom fusion, unusual tiling, atom-level control | **SYCL-TLA (CuTe)** | See [references/sycl/tla-cute-xe/README.md](references/sycl/tla-cute-xe/README.md) for the atom/K-loop level, below the `CollectiveBuilder` API |
+| Hand-tuned SYCL-TLA kernel: custom fusion, unusual tiling, atom-level control | **SYCL-TLA (CuTe)** | See [references/sycl/tla-gemm/cute-kernels.md](references/sycl/tla-gemm/cute-kernels.md) for the atom/K-loop level, below the `CollectiveBuilder` API |
 | GEMM/attention where no SYCL-TLA collective fits (unsupported dtype combo, custom accumulator chaining) | **SYCL + raw DPAS intrinsics** | See [references/sycl/dpas-gemm/README.md](references/sycl/dpas-gemm/README.md) for SPIR-V intrinsics, register layouts, tiling and debugging |
 
 You can mix: e.g. a SYCL-TLA GEMM followed by a Triton reduction. Keep each trial a single
@@ -310,11 +310,11 @@ q.parallel_for<my_op_t3::MyKernel<T>>(
 
 ```cpp
 using TileShape = Shape<_256, _256, _32>;                                  // work-group tile
-using TiledMma  = typename TiledMMAHelper<MMA_Atom<XE_8x16x16_F32BF16BF16F32_TT>,
+using TiledMma  = typename TiledMMAHelper<MMA_Atom<XE_DPAS_TT<8, float, cute::bfloat16_t>>,
                     Layout<TileShape>, Layout<Shape<_8, _4, _1>, Stride<_4, _1, _0>>>::TiledMMA;
-using GmemTiledCopyA = XE_2D_U16x32x32_LD_N;                               // 2D block loads
-using GmemTiledCopyB = XE_2D_U16x32x32_LD_V;
-using DispatchPolicy = cutlass::gemm::MainloopIntelXeXMX16<2>;             // or MainloopXeL1Staged
+using GmemTiledCopyA = void;                                               // void = auto-select 2D block loads
+using GmemTiledCopyB = void;
+using DispatchPolicy = cutlass::gemm::MainloopXeL1Staged<2>;
 // CollectiveMma -> GemmUniversal -> GemmUniversalAdapter; check can_implement() first
 ```
 

@@ -23,8 +23,7 @@ Companion knowledge base:
 | [resource_feedback.yaml](resource_feedback.yaml) | How to read unitrace kernel properties (SIMD, SLM, private/spill memory, register file) |
 | [compute_basic.yaml](compute_basic.yaml) | unitrace ComputeBasic / EU-stall collection and interpretation |
 | [dpas-gemm/README.md](dpas-gemm/README.md) | Raw DPAS/SPIR-V intrinsics GEMM — register layouts, operand flags, tiling, debugging wrong results. Use when no SYCL-TLA collective fits |
-| [tla-gemm/README.md](tla-gemm/README.md) | SYCL-TLA as a header library in your own app: `CollectiveBuilder` composition, build/link flags (incl. the required `SPV_INTEL_split_barrier`), CMake, epilogue fusion ops |
-| [tla-cute-xe/README.md](tla-cute-xe/README.md) | Hand-written CuTe kernels: MMA/copy atoms, `TiledMMAHelper`, the prefetch/load/reorder/gemm K-loop, launch properties |
+| [tla-gemm/README.md](tla-gemm/README.md) | **SYCL-TLA entry point**: `CollectiveBuilder` composition, epilogue fusion ops, and (via links) hand-written CuTe kernels (atoms, `TiledMMAHelper`, K-loop, tuning). Build/link flags (incl. the required `SPV_INTEL_split_barrier`) and env vars: [tla-gemm/integration.md](tla-gemm/integration.md) |
 | [../common/correctness.yaml](../common/correctness.yaml) | DSL-independent correctness rules (shared with Triton) |
 | [../common/algorithmic_patterns.yaml](../common/algorithmic_patterns.yaml) | DSL-independent algorithmic rewrites |
 
@@ -38,7 +37,7 @@ Companion knowledge base:
 | GEMM, batched/grouped GEMM, GEMM + epilogue, MoE GEMM, quantized (W4A16/W8A16) GEMM | SYCL-TLA collectives (`CollectiveMma` + Xe epilogue) |
 | Attention (prefill/decode, paged, chunked) | SYCL-TLA flash-attention collectives, or Triton if the shape set is broad |
 | Anything where XMX/DPAS is needed but SYCL-TLA has no fitting collective | `sycl::ext::oneapi::experimental::matrix::joint_matrix` (verify the supported combination first — `sycl_joint_matrix_gemm`), or raw DPAS/SPIR-V intrinsics — see [dpas-gemm/README.md](dpas-gemm/README.md) |
-| Hand-written CuTe kernel below the `CollectiveBuilder` level (custom fusion, unusual tiling) | SYCL-TLA atoms/`TiledMMAHelper` — see [tla-cute-xe/README.md](tla-cute-xe/README.md) |
+| Hand-written CuTe kernel below the `CollectiveBuilder` level (custom fusion, unusual tiling) | SYCL-TLA atoms/`TiledMMAHelper` — see [tla-gemm/README.md](tla-gemm/README.md), which links to the CuTe pages |
 
 Do not hand-roll a DPAS GEMM in plain SYCL when a SYCL-TLA collective fits; the library
 encodes the legal atom/copy/layout combinations (`sycl_dpas_tile_shapes_per_generation`).
@@ -250,18 +249,19 @@ using namespace cute;
 // 1. Work-group tile (M, N, K) and subgroup layout over a DPAS MMA atom.
 using TileShape = Shape<_256, _256, _32>;
 using TiledMma = typename TiledMMAHelper<
-    MMA_Atom<XE_8x16x16_F32BF16BF16F32_TT>,          // fp32 += bf16 * bf16
+    MMA_Atom<XE_DPAS_TT<8, float, cute::bfloat16_t>>,   // fp32 += bf16 * bf16
     Layout<TileShape>,
     Layout<Shape<_8, _4, _1>, Stride<_4, _1, _0>>>::TiledMMA;   // 8x4 = 32 subgroups
 
-// 2. Global->register 2D block copies (N = normal, V = VNNI, T = transposed).
-using GmemTiledCopyA = XE_2D_U16x32x32_LD_N;
-using GmemTiledCopyB = XE_2D_U16x32x32_LD_V;
+// 2. Global->register 2D block copies: leave void and the mainloop picks
+//    XE_LOAD_2D / XE_LOAD_2D_VNNI / XE_LOAD_2D_TRANSPOSE from the layouts.
+using GmemTiledCopyA = void;
+using GmemTiledCopyB = void;
 
 // 3. Mainloop dispatch policy (pipeline stages).
 constexpr int PipelineStages = 2;
-using GEMMDispatchPolicy     = cutlass::gemm::MainloopIntelXeXMX16<PipelineStages>;
-using EpilogueDispatchPolicy = cutlass::epilogue::IntelXeXMX16;
+using GEMMDispatchPolicy     = cutlass::gemm::MainloopXeL1Staged<PipelineStages>;
+using EpilogueDispatchPolicy = cutlass::epilogue::IntelXeGeneric;
 
 // 4. Epilogue fusion: D = alpha * acc + beta * C (swap for bias/activation callbacks).
 using EpilogueOp = cutlass::epilogue::fusion::LinearCombination<
@@ -284,8 +284,9 @@ Tuning knobs, in the order to try them (details and measured examples in
    the actual shapes (e.g. smaller M tiles for skinny / decode shapes); INT4 dequant needs much
    smaller tiles (`cutlass_mixed_dtype_tiles`). Every work-group tile must be a multiple
    of the MMA atom and the subgroup layout must divide it.
-2. **Dispatch policy** — `MainloopIntelXeXMX16<Stages>` (general) vs `MainloopXeL1Staged`
+2. **Dispatch policy** — prefer `MainloopXeL1Staged<Stages>` with the `XE_DPAS_TT` atom
    (`cutlass_mainloop_xe_l1_staged`); grouped GEMM uses `MainloopXeL1StagedGroup`.
+   Use the `XE_DPAS_TT` atom and the parameterized `XE_LOAD_2D*` / `XE_STORE_2D` copies.
 3. **Pipeline stages / prefetch distance** — trade overlap against registers and SLM.
 4. **Tile scheduler** — `PersistentScheduler` (default), `StreamKScheduler` for irregular
    shapes / few tiles, `GroupScheduler` for grouped/MoE GEMM.

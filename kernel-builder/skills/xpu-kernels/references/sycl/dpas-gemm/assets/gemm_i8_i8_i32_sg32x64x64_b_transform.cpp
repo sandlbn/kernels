@@ -1,5 +1,5 @@
-// Build/run (JIT): ./build.sh gemm_i8_i8_i32_sg32x64x32_b_transpose
-// AOT (large GRF): icpx -fsycl -fsycl-targets=spir64_gen -Xsycl-target-backend "-device cri -options -ze-opt-large-register-file" -Xspirv-translator "--spirv-ext=+SPV_INTEL_2d_block_io,+SPV_INTEL_subgroup_matrix_multiply_accumulate" gemm_i8_i8_i32_sg32x64x32_b_transpose.cpp
+// Build/run (JIT): ./build.sh gemm_i8_i8_i32_sg32x64x64_b_transform
+// AOT (large GRF): icpx -fsycl -fsycl-targets=spir64_gen -Xsycl-target-backend "-device cri -options -ze-opt-large-register-file" -Xspirv-translator "--spirv-ext=+SPV_INTEL_2d_block_io,+SPV_INTEL_subgroup_matrix_multiply_accumulate" gemm_i8_i8_i32_sg32x64x64_b_transform.cpp
 
 #include <sycl/sycl.hpp>
 #include <iostream>
@@ -158,9 +158,9 @@ int main()
 
 #ifdef __SYCL_DEVICE_ONLY__
             block_coord load_coord_a = (block_coord) {0, static_cast<int32_t>(sg_starty)};
-            block_coord load_coord_b = (block_coord) {0, static_cast<int32_t>(sg_startx)};
+            block_coord load_coord_b = (block_coord) {static_cast<int32_t>(sg_startx), 0};
             block_coord prefetch_coord_a = (block_coord) {0, static_cast<int32_t>(sg_starty)};
-            block_coord prefetch_coord_b = (block_coord) {0, static_cast<int32_t>(sg_startx)};
+            block_coord prefetch_coord_b = (block_coord) {static_cast<int32_t>(sg_startx), 0};
             block_coord store_coord_c = (block_coord) {static_cast<int32_t>(sg_startx), static_cast<int32_t>(sg_starty)};
             int8_t reg_A[sg_k_count][sg_a_count][ 8 * 32 / SG_SIZE];
             int8_t reg_B[sg_k_count][sg_b_count][16 * 32 / SG_SIZE];
@@ -182,22 +182,21 @@ int main()
                                                  32,
                                                  2,
                                                  pB.get(),
-                                                 mat_k * sizeof(data_type_b),
-                                                 mat_n,
-                                                 mat_k * sizeof(data_type_b),
+                                                 mat_n * sizeof(data_type_b),
+                                                 mat_k,
+                                                 mat_n * sizeof(data_type_b),
                                                  prefetch_coord_b);
-                prefetch_coord_b.y += 32;
+                prefetch_coord_b.y += sg_k / sg_k_count;
                 __spirv_Subgroup2DBlockPrefetchINTEL(sizeof(data_type_b),
                                                  32,
                                                  32,
                                                  2,
                                                  pB.get(),
-                                                 mat_k * sizeof(data_type_b),
-                                                 mat_n,
-                                                 mat_k * sizeof(data_type_b),
+                                                 mat_n * sizeof(data_type_b),
+                                                 mat_k,
+                                                 mat_n * sizeof(data_type_b),
                                                  prefetch_coord_b);
-                prefetch_coord_b.y -= 32;
-                prefetch_coord_b.x += sg_k;
+                prefetch_coord_b.y += sg_k / sg_k_count;
             }
 
 #pragma nounroll
@@ -217,22 +216,21 @@ int main()
                                                  32,
                                                  2,
                                                  pB.get(),
-                                                 mat_k * sizeof(data_type_b),
-                                                 mat_n,
-                                                 mat_k * sizeof(data_type_b),
+                                                 mat_n * sizeof(data_type_b),
+                                                 mat_k,
+                                                 mat_n * sizeof(data_type_b),
                                                  prefetch_coord_b);
-                prefetch_coord_b.y += 32;
+                prefetch_coord_b.y += sg_k / sg_k_count;
                 __spirv_Subgroup2DBlockPrefetchINTEL(sizeof(data_type_b),
                                                  32,
                                                  32,
                                                  2,
                                                  pB.get(),
-                                                 mat_k * sizeof(data_type_b),
-                                                 mat_n,
-                                                 mat_k * sizeof(data_type_b),
+                                                 mat_n * sizeof(data_type_b),
+                                                 mat_k,
+                                                 mat_n * sizeof(data_type_b),
                                                  prefetch_coord_b);
-                prefetch_coord_b.y -= 32;
-                prefetch_coord_b.x += sg_k;
+                prefetch_coord_b.y += sg_k / sg_k_count;
 
                 __spirv_Subgroup2DBlockLoadINTEL(sizeof(data_type_a),
                                                  32,
@@ -245,28 +243,30 @@ int main()
                                                  load_coord_a,
                                                  reg_A);
                 load_coord_a.x += sg_k;
+                __spirv_Subgroup2DBlockLoadTransformINTEL(sizeof(data_type_b),
+                                                 16,
+                                                 32,
+                                                 4,
+                                                 pB.get(),
+                                                 mat_n * sizeof(data_type_b),
+                                                 mat_k,
+                                                 mat_n * sizeof(data_type_b),
+                                                 load_coord_b,
+                                                 reg_B);
+                load_coord_b.y += sg_k / sg_k_count;
+                __spirv_Subgroup2DBlockLoadTransformINTEL(sizeof(data_type_b),
+                                                 16,
+                                                 32,
+                                                 4,
+                                                 pB.get(),
+                                                 mat_n * sizeof(data_type_b),
+                                                 mat_k,
+                                                 mat_n * sizeof(data_type_b),
+                                                 load_coord_b,
+                                                 reg_B[1]);
+                load_coord_b.y += sg_k / sg_k_count;
 
-#pragma unroll
-                for (int k = 0; k < sg_k_count; ++k) {
-#pragma unroll
-                    for (int b = 0; b < sg_b_count; ++b) {
-                        __spirv_Subgroup2DBlockLoadTransposeINTEL(sizeof(int32_t),
-                                                8,
-                                                16,
-                                                1,
-                                                pB.get(),
-                                                mat_k * sizeof(data_type_b),
-                                                mat_n,
-                                                mat_k * sizeof(data_type_b),
-                                                load_coord_b,
-                                                reg_B[k][b]);
-                        load_coord_b.y += 16;
-                    }
-                    load_coord_b.x += 8;
-                    load_coord_b.y -= sg_b_count * 16;
-                }
-
-                asm volatile("fence_sw":::);
+                asm volatile("" ::: "memory");
 #pragma unroll
                 for (int a = 0; a < sg_a_count; ++a) {
 #pragma unroll
@@ -274,17 +274,17 @@ int main()
 #pragma unroll
                         for (int k = 0; k < sg_k_count; ++k) {
 
-                            *reinterpret_cast<int8_dpas*>(&reg_C[a][b]) = __spirv_SubgroupMatrixMultiplyAccumulateINTEL (
-                                32,
-                                *reinterpret_cast<short8_dpas*>(&reg_A[k][a]),
-                                *reinterpret_cast<int8_dpas*>(&reg_B[k][b]),
-                                *reinterpret_cast<int8_dpas*>(&reg_C[a][b]),
-                                0x33
-                            );
+                            // memcpy, not reinterpret_cast: pointer punning is UB (strict aliasing)
+                            short8_dpas va; int8_dpas vb; int8_dpas vc;
+                            __builtin_memcpy(&va, &reg_A[k][a], sizeof(va));
+                            __builtin_memcpy(&vb, &reg_B[k][b], sizeof(vb));
+                            __builtin_memcpy(&vc, &reg_C[a][b], sizeof(vc));
+                            vc = __spirv_SubgroupMatrixMultiplyAccumulateINTEL(32, va, vb, vc, 0x33);
+                            __builtin_memcpy(&reg_C[a][b], &vc, sizeof(vc));
                         }
                     }
                 }
-                asm volatile("fence_sw":::);
+                asm volatile("" ::: "memory");
             }
 #pragma unroll
             for (int a = 0; a < sg_a_count; ++a) {
@@ -318,7 +318,7 @@ int main()
             int gold = 0;
             for (int k = 0; k < mat_k; ++k)
             {
-                gold = gold + (memA[i * mat_k + k]) * (memB[j * mat_k + k]);
+                gold = gold + (memA[i * mat_k + k]) * (memB[j + k * mat_n]);
 
             }
             if (memC[i * mat_n + j] != gold) {
